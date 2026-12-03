@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+.vercel/
+
+# Environment variables & secrets
+.env
+.env.local
+.env.*.local
+*.pem
+client_secret*.json
+credentials.json
+token.json
+
+# OS
+.DS_Store
