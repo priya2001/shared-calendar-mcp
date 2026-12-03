@@ -341,8 +341,18 @@ export function CalendarBoard() {
       </div>
 
       {fetchError && (
-        <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
-          {fetchError}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+          <span>{fetchError}</span>
+          {sessionStatus !== "authenticated" && (
+            <button
+              type="button"
+              onClick={() => void signIn("google")}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              Sign in with Google
+            </button>
+          )}
         </div>
       )}
 

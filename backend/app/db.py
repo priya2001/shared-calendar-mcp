@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Protocol
 import uuid
 
+import certifi
 from pymongo import ASCENDING, DESCENDING, MongoClient
 
 from app.models import ConflictLogEntry, EventResponse, OAuthUserUpsertRequest, UserPublic
@@ -164,6 +165,7 @@ def _get_mongo_client(uri: str) -> MongoClient:
         _mongo_client = MongoClient(
             uri,
             tz_aware=True,
+            tlsCAFile=certifi.where(),
             serverSelectionTimeoutMS=5000,
             connectTimeoutMS=5000,
         )
@@ -172,26 +174,28 @@ def _get_mongo_client(uri: str) -> MongoClient:
 
 class MongoCalendarRepository:
     def __init__(self, mongodb_uri: str, db_name: str = "shared_calendar") -> None:
-        client = _get_mongo_client(mongodb_uri)
-        self.db = client[db_name]
-        self.users_col = self.db["users"]
-        self.events_col = self.db["events"]
-        self.conflicts_col = self.db["conflict_logs"]
+        self._mongodb_uri = mongodb_uri
+        self._db_name = db_name
         self._indexes_ensured = False
 
-    def _ensure_indexes(self) -> None:
-        if self._indexes_ensured:
-            return
-        self.users_col.create_index([("email", ASCENDING)], unique=True)
-        self.events_col.create_index([("id", ASCENDING)], unique=True)
-        self.events_col.create_index([("start_time", ASCENDING), ("end_time", ASCENDING)])
-        self.conflicts_col.create_index([("created_at", DESCENDING)])
-        self._indexes_ensured = True
+    def _collections(self):
+        client = _get_mongo_client(self._mongodb_uri)
+        db = client[self._db_name]
+        users_col = db["users"]
+        events_col = db["events"]
+        conflicts_col = db["conflict_logs"]
+        if not self._indexes_ensured:
+            users_col.create_index([("email", ASCENDING)], unique=True)
+            events_col.create_index([("id", ASCENDING)], unique=True)
+            events_col.create_index([("start_time", ASCENDING), ("end_time", ASCENDING)])
+            conflicts_col.create_index([("created_at", DESCENDING)])
+            self._indexes_ensured = True
+        return users_col, events_col, conflicts_col
 
     def upsert_user(self, payload: OAuthUserUpsertRequest) -> UserPublic:
-        self._ensure_indexes()
+        users_col, _, _ = self._collections()
         email = payload.email.strip().lower()
-        existing = self.users_col.find_one({"email": email}) or {}
+        existing = users_col.find_one({"email": email}) or {}
         now = datetime.now(timezone.utc)
         refresh_token = payload.refresh_token or existing.get("refresh_token")
         doc = {
@@ -203,7 +207,7 @@ class MongoCalendarRepository:
             "expires_at": payload.expires_at or existing.get("expires_at"),
             "updated_at": now,
         }
-        self.users_col.update_one({"email": email}, {"$set": doc}, upsert=True)
+        users_col.update_one({"email": email}, {"$set": doc}, upsert=True)
         return UserPublic(
             email=doc["email"],
             name=doc["name"],
@@ -213,25 +217,25 @@ class MongoCalendarRepository:
         )
 
     def get_user(self, email: str) -> Optional[Dict[str, Any]]:
-        self._ensure_indexes()
-        return self.users_col.find_one({"email": email.strip().lower()}, {"_id": 0})
+        users_col, _, _ = self._collections()
+        return users_col.find_one({"email": email.strip().lower()}, {"_id": 0})
 
     def get_any_token_user(self) -> Optional[Dict[str, Any]]:
-        self._ensure_indexes()
-        user = self.users_col.find_one(
+        users_col, _, _ = self._collections()
+        user = users_col.find_one(
             {"refresh_token": {"$exists": True, "$ne": None}},
             {"_id": 0},
         )
         if user:
             return user
-        return self.users_col.find_one(
+        return users_col.find_one(
             {"access_token": {"$exists": True, "$ne": ""}},
             {"_id": 0},
         )
 
     def list_users(self) -> List[UserPublic]:
-        self._ensure_indexes()
-        docs = self.users_col.find({}, {"_id": 0})
+        users_col, _, _ = self._collections()
+        docs = users_col.find({}, {"_id": 0})
         return [
             UserPublic(
                 email=d["email"],
@@ -249,18 +253,18 @@ class MongoCalendarRepository:
         window_start: Optional[datetime] = None,
         window_end: Optional[datetime] = None,
     ) -> None:
-        self._ensure_indexes()
+        _, events_col, _ = self._collections()
         incoming_ids = [e.id for e in events]
         delete_query: Dict[str, Any] = {"id": {"$nin": incoming_ids}}
         if window_start:
             delete_query["end_time"] = {"$gt": window_start}
         if window_end:
             delete_query["start_time"] = {"$lt": window_end}
-        self.events_col.delete_many(delete_query)
+        events_col.delete_many(delete_query)
 
         existing_map = {
             doc["id"]: doc
-            for doc in self.events_col.find({"id": {"$in": incoming_ids}}, {"_id": 0})
+            for doc in events_col.find({"id": {"$in": incoming_ids}}, {"_id": 0})
         }
         for ev in events:
             existing = existing_map.get(ev.id)
@@ -269,11 +273,11 @@ class MongoCalendarRepository:
                 doc["creator_email"] = ev.creator_email or existing.get("creator_email", "")
                 doc["creator_name"] = ev.creator_name or existing.get("creator_name", "")
                 doc["created_at"] = ev.created_at or existing.get("created_at")
-            self.events_col.update_one({"id": ev.id}, {"$set": doc}, upsert=True)
+            events_col.update_one({"id": ev.id}, {"$set": doc}, upsert=True)
 
     def upsert_event(self, event: EventResponse) -> EventResponse:
-        self._ensure_indexes()
-        self.events_col.update_one(
+        _, events_col, _ = self._collections()
+        events_col.update_one(
             {"id": event.id},
             {"$set": event.model_dump()},
             upsert=True,
@@ -281,8 +285,8 @@ class MongoCalendarRepository:
         return event
 
     def get_event(self, event_id: str) -> Optional[EventResponse]:
-        self._ensure_indexes()
-        doc = self.events_col.find_one({"id": event_id}, {"_id": 0})
+        _, events_col, _ = self._collections()
+        doc = events_col.find_one({"id": event_id}, {"_id": 0})
         return EventResponse(**doc) if doc else None
 
     def list_events(
@@ -290,32 +294,32 @@ class MongoCalendarRepository:
         start_utc: Optional[datetime] = None,
         end_utc: Optional[datetime] = None,
     ) -> List[EventResponse]:
-        self._ensure_indexes()
+        _, events_col, _ = self._collections()
         query: Dict[str, Any] = {}
         if start_utc:
             query["end_time"] = {"$gt": start_utc}
         if end_utc:
             query["start_time"] = {"$lt": end_utc}
-        docs = self.events_col.find(query, {"_id": 0}).sort("start_time", ASCENDING)
+        docs = events_col.find(query, {"_id": 0}).sort("start_time", ASCENDING)
         return [EventResponse(**d) for d in docs]
 
     def delete_event(self, event_id: str) -> bool:
-        self._ensure_indexes()
-        res = self.events_col.delete_one({"id": event_id})
+        _, events_col, _ = self._collections()
+        res = events_col.delete_one({"id": event_id})
         return res.deleted_count > 0
 
     def add_conflict_log(self, log: ConflictLogEntry) -> ConflictLogEntry:
-        self._ensure_indexes()
+        _, _, conflicts_col = self._collections()
         doc = log.model_dump()
         if not doc.get("id"):
             doc["id"] = str(uuid.uuid4())
-        self.conflicts_col.insert_one(doc)
+        conflicts_col.insert_one(doc)
         return ConflictLogEntry(**doc)
 
     def list_conflict_logs(self, limit: int = 25) -> List[ConflictLogEntry]:
-        self._ensure_indexes()
+        _, _, conflicts_col = self._collections()
         docs = (
-            self.conflicts_col.find({}, {"_id": 0})
+            conflicts_col.find({}, {"_id": 0})
             .sort("created_at", DESCENDING)
             .limit(limit)
         )
