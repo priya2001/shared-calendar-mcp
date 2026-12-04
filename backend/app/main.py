@@ -11,6 +11,7 @@ from app.auth import require_api_auth
 from app.config import Settings, get_settings
 from app.db import CalendarRepository, InMemoryCalendarRepository, MongoCalendarRepository
 from app.google_calendar import GoogleCalendarClient, GoogleCalendarError
+from app.mcp_oauth import create_mcp_oauth_router
 from app.mcp_server import build_mcp_server, build_secured_mcp_asgi
 from app.models import (
     ConflictErrorResponse,
@@ -205,6 +206,13 @@ def create_app(
         _actor: Optional[str] = Depends(require_api_auth),
     ):
         return repo.list_conflict_logs(limit=limit)
+
+    app.include_router(
+        create_mcp_oauth_router(
+            settings_getter=lambda: settings,
+            repo_getter=lambda: repo,
+        )
+    )
 
     # Mount the secured stateless Streamable HTTP MCP server at root so POST /mcp
     # matches directly without trailing-slash 307 redirects.

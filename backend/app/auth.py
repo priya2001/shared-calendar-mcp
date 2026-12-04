@@ -7,6 +7,7 @@ from typing import Optional
 from fastapi import Depends, Header, HTTPException, status
 
 from app.config import Settings, get_settings
+from app.mcp_oauth import verify_mcp_oauth_access_token
 
 # ContextVar populated by the /mcp ASGI auth middleware so MCP tools know which user
 # owns a user-scoped bearer token.
@@ -37,6 +38,10 @@ def resolve_token_identity(token: str, settings: Settings) -> Optional[tuple[str
         token, settings.backend_internal_api_key
     ):
         return ("internal_api_key", None)
+
+    oauth_email = verify_mcp_oauth_access_token(token, settings)
+    if oauth_email:
+        return ("mcp_oauth", oauth_email)
 
     return None
 

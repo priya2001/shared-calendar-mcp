@@ -11,6 +11,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.auth import mcp_authenticated_user_email, resolve_token_identity
 from app.config import Settings
+from app.mcp_oauth import get_public_base_url_from_scope
 from app.conflict_engine import (
     compute_alternative_slots,
     format_human_slot,
@@ -402,7 +403,11 @@ class MCPBearerAuthMiddleware:
             return
 
         settings = self.settings_getter()
-        auth_required = bool(settings.mcp_bearer_token or settings.mcp_user_tokens)
+        auth_required = bool(
+            settings.mcp_bearer_token
+            or settings.mcp_user_tokens
+            or settings.google_client_id
+        )
         headers = {k.lower(): v for k, v in scope.get("headers", [])}
         raw_auth = headers.get(b"authorization", b"").decode("latin1")
         token = raw_auth[7:].strip() if raw_auth.lower().startswith("bearer ") else ""
@@ -412,9 +417,15 @@ class MCPBearerAuthMiddleware:
         if auth_required:
             resolved = resolve_token_identity(token, settings)
             if not resolved:
+                base_url = get_public_base_url_from_scope(scope)
                 resp = JSONResponse(
-                    {"error": "unauthorized", "message": "Invalid or missing MCP Bearer token"},
+                    {"error": "unauthorized", "message": "Authentication required"},
                     status_code=401,
+                    headers={
+                        "WWW-Authenticate": (
+                            f'Bearer resource_metadata="{base_url}/.well-known/oauth-protected-resource"'
+                        )
+                    },
                 )
                 await resp(scope, receive, send)
                 return

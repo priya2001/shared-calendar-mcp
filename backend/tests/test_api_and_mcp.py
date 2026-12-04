@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+from urllib.parse import parse_qs, urlparse
 
 from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.db import InMemoryCalendarRepository
 from app.main import create_app
+from app.mcp_oauth import _encode_jwt
 
 
 def _make_test_client() -> TestClient:
@@ -259,3 +263,139 @@ def test_mcp_stateless_http_auth_and_tools():
         assert del_resp.status_code == 200
         del_payload = json.loads(del_resp.json()["result"]["content"][0]["text"])
         assert del_payload["status"] == "deleted"
+
+
+def test_mcp_oauth_discovery_dcr_and_pkce_flow():
+    settings = Settings(
+        google_client_id="test-google-client-id",
+        google_client_secret="test-google-client-secret",
+        google_shared_calendar_id="",
+        mcp_bearer_token="test-mcp-secret",
+        backend_internal_api_key="test-internal-secret",
+        default_timezone="Asia/Kolkata",
+    )
+    repo = InMemoryCalendarRepository()
+    app = create_app(custom_settings=settings, custom_repo=repo)
+
+    with TestClient(app) as client:
+        # 1. Unauthenticated /mcp returns 401 with WWW-Authenticate resource_metadata
+        unauth = client.post(
+            "/mcp",
+            headers={
+                "Host": "api.example.com",
+                "X-Forwarded-Proto": "https",
+                "Accept": "application/json, text/event-stream",
+            },
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        assert unauth.status_code == 401
+        www_auth = unauth.headers.get("www-authenticate", "")
+        assert "https://api.example.com/.well-known/oauth-protected-resource" in www_auth
+
+        # 2. Protected resource & authorization server metadata endpoints
+        prm = client.get(
+            "/.well-known/oauth-protected-resource",
+            headers={"Host": "api.example.com", "X-Forwarded-Proto": "https"},
+        )
+        assert prm.status_code == 200
+        assert prm.json()["resource"] == "https://api.example.com/mcp"
+
+        asm = client.get(
+            "/.well-known/oauth-authorization-server",
+            headers={"Host": "api.example.com", "X-Forwarded-Proto": "https"},
+        )
+        assert asm.status_code == 200
+        assert asm.json()["registration_endpoint"] == "https://api.example.com/oauth/register"
+        assert asm.json()["code_challenge_methods_supported"] == ["S256"]
+
+        # 3. Dynamic client registration
+        dcr = client.post(
+            "/oauth/register",
+            json={
+                "client_name": "Gemini Web",
+                "redirect_uris": ["https://oauth-redirect.googleusercontent.com/r/gemini"],
+                "token_endpoint_auth_method": "none",
+            },
+        )
+        assert dcr.status_code == 201
+        client_id = dcr.json()["client_id"]
+
+        # 4. Authorize endpoint redirects to Google OAuth
+        verifier = "test-pkce-verifier-string-1234567890"
+        challenge = (
+            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest())
+            .rstrip(b"=")
+            .decode("ascii")
+        )
+        auth_resp = client.get(
+            "/oauth/authorize",
+            headers={"Host": "api.example.com", "X-Forwarded-Proto": "https"},
+            params={
+                "response_type": "code",
+                "client_id": client_id,
+                "redirect_uri": "https://oauth-redirect.googleusercontent.com/r/gemini",
+                "state": "gemini-state-xyz",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+            follow_redirects=False,
+        )
+        assert auth_resp.status_code == 302
+        google_url = urlparse(auth_resp.headers["location"])
+        assert google_url.netloc == "accounts.google.com"
+        google_qs = parse_qs(google_url.query)
+        assert google_qs["redirect_uri"][0] == "https://api.example.com/oauth/google-callback"
+
+        # 5. Mint auth code & exchange via /oauth/token with PKCE
+        auth_code = _encode_jwt(
+            {
+                "typ": "mcp_oauth_code",
+                "sub": "userb@gmail.com",
+                "client_id": client_id,
+                "redirect_uri": "https://oauth-redirect.googleusercontent.com/r/gemini",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "scope": "calendar",
+            },
+            settings,
+            ttl_seconds=300,
+        )
+        tok_resp = client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": auth_code,
+                "redirect_uri": "https://oauth-redirect.googleusercontent.com/r/gemini",
+                "client_id": client_id,
+                "code_verifier": verifier,
+            },
+        )
+        assert tok_resp.status_code == 200
+        oauth_access = tok_resp.json()["access_token"]
+
+        # 6. Call /mcp using the OAuth Bearer token -> binds actor to userb@gmail.com
+        mcp_call = client.post(
+            "/mcp",
+            headers={
+                "Authorization": f"Bearer {oauth_access}",
+                "Accept": "application/json, text/event-stream",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_event",
+                    "arguments": {
+                        "title": "Gemini OAuth Event",
+                        "start_time": "2026-12-06T11:00:00+05:30",
+                        "end_time": "2026-12-06T12:00:00+05:30",
+                        "timezone": "Asia/Kolkata",
+                    },
+                },
+            },
+        )
+        assert mcp_call.status_code == 200
+        created = json.loads(mcp_call.json()["result"]["content"][0]["text"])
+        assert created["status"] == "created"
+        assert created["event"]["creator_email"] == "userb@gmail.com"

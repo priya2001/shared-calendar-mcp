@@ -5,6 +5,7 @@ pydantic-settings>=2.7.0
 httpx>=0.28.0
 pymongo>=4.10.0
 certifi>=2024.0.0
+pyjwt>=2.10.0
 python-dotenv>=1.0.1
 mcp>=1.9.0
 tzdata>=2025.1
