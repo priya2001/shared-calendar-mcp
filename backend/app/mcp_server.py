@@ -378,15 +378,23 @@ def build_mcp_server(
 
 
 class MCPBearerAuthMiddleware:
-    """ASGI wrapper enforcing Bearer token authentication on the /mcp endpoint."""
+    """ASGI wrapper enforcing Bearer token authentication on the /mcp endpoint.
+
+    Also provides a stateless per-request fallback if the ASGI host (e.g. a
+    serverless adapter) invokes requests without running FastAPI's lifespan.
+    """
 
     def __init__(
         self,
         app: ASGIApp,
         settings_getter: Callable[[], Settings],
+        mcp_server: MCPServer,
+        fallback_factory: Optional[Callable[[], tuple[MCPServer, ASGIApp]]] = None,
     ) -> None:
         self.app = app
         self.settings_getter = settings_getter
+        self.mcp_server = mcp_server
+        self.fallback_factory = fallback_factory
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -415,16 +423,19 @@ class MCPBearerAuthMiddleware:
 
         ctx_token = mcp_authenticated_user_email.set(bound_email)
         try:
-            await self.app(scope, receive, send)
+            task_group = getattr(self.mcp_server.session_manager, "_task_group", None)
+            if task_group is not None or self.fallback_factory is None:
+                await self.app(scope, receive, send)
+            else:
+                fresh_server, fresh_app = self.fallback_factory()
+                async with fresh_server.session_manager.run():
+                    await fresh_app(scope, receive, send)
         finally:
             mcp_authenticated_user_email.reset(ctx_token)
 
 
-def build_secured_mcp_asgi(
-    mcp_server: MCPServer,
-    settings_getter: Callable[[], Settings],
-) -> ASGIApp:
-    starlette_app = mcp_server.streamable_http_app(
+def _make_mcp_starlette_app(mcp_server: MCPServer) -> ASGIApp:
+    return mcp_server.streamable_http_app(
         streamable_http_path="/mcp",
         json_response=True,
         stateless_http=True,
@@ -432,4 +443,23 @@ def build_secured_mcp_asgi(
             enable_dns_rebinding_protection=False
         ),
     )
-    return MCPBearerAuthMiddleware(starlette_app, settings_getter=settings_getter)
+
+
+def build_secured_mcp_asgi(
+    mcp_server: MCPServer,
+    settings_getter: Callable[[], Settings],
+    service_getter: Optional[Callable[[], CalendarSyncService]] = None,
+) -> ASGIApp:
+    starlette_app = _make_mcp_starlette_app(mcp_server)
+
+    def _fallback_factory() -> tuple[MCPServer, ASGIApp]:
+        assert service_getter is not None
+        fresh = build_mcp_server(service_getter=service_getter, settings_getter=settings_getter)
+        return fresh, _make_mcp_starlette_app(fresh)
+
+    return MCPBearerAuthMiddleware(
+        starlette_app,
+        settings_getter=settings_getter,
+        mcp_server=mcp_server,
+        fallback_factory=_fallback_factory if service_getter is not None else None,
+    )

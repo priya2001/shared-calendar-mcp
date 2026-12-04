@@ -55,6 +55,7 @@ def create_app(
     secured_mcp_asgi = build_secured_mcp_asgi(
         mcp_server=mcp_server,
         settings_getter=lambda: settings,
+        service_getter=lambda: service,
     )
 
     @asynccontextmanager
@@ -104,6 +105,15 @@ def create_app(
             status_code=status.HTTP_400_BAD_REQUEST,
             content={"error": "VALIDATION_ERROR", "message": str(exc)},
         )
+
+    @app.get("/")
+    async def root_info():
+        return {
+            "service": settings.app_name,
+            "status": "ok",
+            "health": "/health",
+            "mcp": "/mcp",
+        }
 
     @app.get("/health")
     async def health_check():
