@@ -7,6 +7,19 @@ A cloud-native, multi-user shared Google Calendar system featuring:
 
 ---
 
+## Live Deployments
+
+- **Frontend Web App (Vercel):** https://sharedcalendar-pi.vercel.app
+- **Backend API & MCP Server (Vercel Serverless):** https://shared-calendar-mcp-six.vercel.app
+- **Health Check:** https://shared-calendar-mcp-six.vercel.app/health
+- **Remote MCP Endpoint (Streamable HTTP):** `https://shared-calendar-mcp-six.vercel.app/mcp`
+
+### Reviewer Demo Access
+- Opening https://sharedcalendar-pi.vercel.app immediately displays the **Shared Google Calendar** in live sync mode (4-second auto-polling + manual Refresh) with user color-coding and badges — no Gmail passwords required.
+- Multi-user create/edit/delete and cross-user conflict flows across **User A** and **User B** are demonstrated in the split-screen walkthrough video and can be tested by any OAuth Test User added in the GCP OAuth Consent Screen.
+
+---
+
 ## Architecture
 
 ```text
@@ -112,12 +125,33 @@ Deploy **two Vercel projects** from this same GitHub repository:
 
 ---
 
-## 5. Connecting Remote MCP + `SKILL.md` to Gemini
+## 5. Connecting Remote MCP + `SKILL.md` to Gemini / Claude
 
-- **MCP Server URL:** `https://<your-backend>.vercel.app/mcp`
+- **MCP Server URL:** `https://shared-calendar-mcp-six.vercel.app/mcp`
 - **Transport:** Streamable HTTP (`stateless_http=True`, `json_response=True`)
 - **Authentication Header:** `Authorization: Bearer <MCP_BEARER_TOKEN>` (or user-scoped token from `MCP_USER_TOKENS_JSON`)
-- **Skill Package:** `.agents/skills/shared-calendar/SKILL.md`
+- **Skill Package:** [.agents/skills/shared-calendar/SKILL.md](.agents/skills/shared-calendar/SKILL.md)
+
+### Option A: Google Gemini Web (`gemini.google.com`) / Gemini CLI
+- In `gemini.google.com`: open **Customize -> Connectors -> `+ Custom`**, enter `https://shared-calendar-mcp-six.vercel.app/mcp`, and complete authentication.
+- Or via **Gemini CLI** (using a user-scoped token for User A or User B):
+  ```bash
+  gemini mcp add shared-calendar https://shared-calendar-mcp-six.vercel.app/mcp \
+    --transport http \
+    --header "Authorization: Bearer <USER_MCP_TOKEN>"
+  ```
+
+### Option B: Claude (`claude.ai` Custom Connector / Claude Desktop)
+- In `claude.ai` -> **Settings -> Connectors -> Add custom connector**, enter `https://shared-calendar-mcp-six.vercel.app/mcp`.
+- Or test directly via HTTP:
+  ```bash
+  curl -s -X POST https://shared-calendar-mcp-six.vercel.app/mcp \
+    -H "Authorization: Bearer <USER_MCP_TOKEN>" \
+    -H "Accept: application/json, text/event-stream" \
+    -H "Content-Type: application/json" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+  ```
+
 - Supported voice/natural-language commands:
   - *"Schedule a 1-hour design sync tomorrow at 3 PM IST."*
   - *"Move my architecture review to 4:30 PM today."*

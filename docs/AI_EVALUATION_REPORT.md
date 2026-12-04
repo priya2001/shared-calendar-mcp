@@ -34,6 +34,14 @@
    - *Issue:* Stale DB caches could miss events created directly on `calendar.google.com` seconds earlier.
    - *Fix:* `_sync_day_window` refreshes live Google Calendar events right before conflict evaluation in `create_event` and `update_event`, and `intervals_overlap` uses strict half-open logic (`start_a < end_b and start_b < end_a`) so `14:00–15:00` and `15:00–16:00` never false-conflict.
 
+6. **MongoDB Atlas TLS Root Certificates on macOS Python 3.14**
+   - *Issue:* `pymongo` threw `SSL: CERTIFICATE_VERIFY_FAILED` against MongoDB Atlas because Python 3.14 on macOS lacks default system CA roots.
+   - *Fix:* Added `certifi` (`tlsCAFile=certifi.where()`) and lazy collection initialization in `backend/app/db.py`.
+
+7. **Vercel Python Builder Skipping `requirements.txt` Due to `pyproject.toml`**
+   - *Issue:* Having `backend/pyproject.toml` (only for `[tool.pytest.ini_options]`) caused Vercel's Python builder to skip `requirements.txt`, resulting in `500: FUNCTION_INVOCATION_FAILED` (`could not import "api/index.py"`).
+   - *Fix:* Replaced `backend/pyproject.toml` with `backend/pytest.ini`, added a stateless per-request MCP `session_manager` fallback in `backend/app/mcp_server.py`, and verified live production endpoints (`/` `200`, `/health` `200`, `/mcp` `200`).
+
 ---
 
 ## 3. Automated Test Results
